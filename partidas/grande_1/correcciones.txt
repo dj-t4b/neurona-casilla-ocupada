@@ -1,0 +1,4 @@
+# 17... Kc6 quedo registrada pero la jugada real fue 17... Ka7 (se ve en p9_034.png: c6 vacia, rey en a7)
+mover p9_034.png p9_041.png c6 a7
+# Se deshizo en la app; la posicion real despues de 21... no se conoce
+descartar p9_042.png
