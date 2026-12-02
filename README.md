@@ -6,6 +6,12 @@ Proyecto del 2do parcial de Redes Neuronales (SIS-415). Una neurona artificial, 
 
 En Colab: *Entorno de ejecución → Ejecutar todas*. La primera celda descarga los datos de este repositorio.
 
+## 3er parcial: red convolucional
+
+[![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/dj-t4b/neurona-casilla-ocupada/blob/main/cnn_casilla_ocupada.ipynb)
+
+`cnn_casilla_ocupada.ipynb`: una CNN que mira la imagen de la casilla en lugar de 4 números calculados a mano. Con las mismas posiciones de prueba logra exactitud 0,959 (la neurona, 0,847), F1 0,947 y AUC 0,985. `armar_notebook_3p.py` genera el notebook.
+
 ## Contenido
 - `neurona_casilla_ocupada.ipynb`: el notebook completo, ya ejecutado, con las salidas guardadas.
 - `datos_casillas.csv`: 7.296 casillas etiquetadas. Vienen de 15 fotos en posición inicial y de 2 partidas registradas con la app del proyecto de grado.
