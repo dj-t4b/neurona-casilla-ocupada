@@ -10,7 +10,7 @@ En Colab: *Entorno de ejecución → Ejecutar todas*. La primera celda descarga 
 
 [![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/dj-t4b/neurona-casilla-ocupada/blob/main/cnn_casilla_ocupada.ipynb)
 
-`cnn_casilla_ocupada.ipynb`: una CNN que mira la imagen de la casilla en lugar de 4 números calculados a mano. Con las mismas posiciones de prueba logra exactitud 0,959 (la neurona, 0,847), F1 0,947 y AUC 0,985. `armar_notebook_3p.py` genera el notebook.
+`cnn_casilla_ocupada.ipynb`: una CNN que mira la imagen de la casilla en lugar de 4 números calculados a mano. Con las mismas posiciones de prueba logra exactitud 0,959 (la neurona, 0,847), F1 0,947 y AUC 0,985. Además compara SimpleRNN, LSTM y GRU para detectar qué casillas cambiaron en cada jugada. `armar_notebook_3p.py` genera el notebook.
 
 ## Contenido
 - `neurona_casilla_ocupada.ipynb`: el notebook completo, ya ejecutado, con las salidas guardadas.

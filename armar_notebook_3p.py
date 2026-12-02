@@ -259,8 +259,99 @@ md(r"""
 **Lectura de los errores.** Casi todos son casillas **vacías por las que pasa la silueta de una pieza vecina**: con la
 cámara de costado, la pieza de al lado se tumba sobre la casilla y la red la confunde con una pieza propia. Es el mismo
 caso difícil que tenía la neurona, pero ahora ocurre mucho menos.
+""")
 
-## 7. Conclusiones
+md(r"""
+## 7. Secuencias: redes recurrentes, LSTM y GRU
+
+Una partida es una **secuencia** de posiciones. Una red recurrente (RNN) lee una secuencia paso a paso y guarda un
+**estado** que resume lo visto:
+
+**hₜ = tanh(W·xₜ + U·hₜ₋₁ + b)**
+
+Los mismos pesos W, U y el mismo bias b se usan en todos los pasos (pesos compartidos en el tiempo, igual que la
+convolución los comparte en el espacio). Se entrena con **retropropagación a través del tiempo**: el gradiente vuelve
+paso por paso y en cada uno se multiplica por U y por la derivada de tanh. Si esos factores son menores que 1, el
+gradiente **se desvanece** y la RNN simple no aprende dependencias largas.
+
+- **LSTM** agrega una **celda de memoria** cₜ y tres **puertas** (sigmoides entre 0 y 1): la de *olvido* decide qué
+  borrar de la celda, la de *entrada* qué escribir y la de *salida* qué mostrar. La celda se actualiza **sumando**,
+  cₜ = fₜ·cₜ₋₁ + iₜ·c̃ₜ, así el gradiente puede pasar muchos pasos sin desvanecerse.
+- **GRU** simplifica la LSTM: dos puertas (*actualización* y *reinicio*) y sin celda aparte. Tiene menos parámetros y
+  suele rendir parecido.
+
+### Aplicación: ¿qué casillas cambiaron en esta jugada?
+
+Para deducir la jugada, la app no necesita la ocupación absoluta sino **qué casillas cambiaron** respecto a la posición
+anterior. Los errores de la CNN son **persistentes**: la silueta de una pieza vecina sigue en el mismo lugar mientras esa
+pieza no se mueve. Al comparar una jugada con la anterior, ese error se cancela.
+
+**Entrada de las redes recurrentes:** para cada casilla, la secuencia de lo que "ve" la CNN (los 64 valores de la capa
+`GlobalAveragePooling2D`) en las últimas **4 posiciones**. **Salida:** probabilidad de que la casilla haya cambiado en la
+última jugada. La CNN queda congelada: solo se entrenan las capas nuevas.
+
+Comparo con:
+- **CNN sola:** marcar como cambiada la casilla donde la decisión ocupada/vacía de la CNN difiere de la anterior.
+- **Sin memoria:** una red densa que ve solo las 2 últimas posiciones.
+
+Los cambios son pocos (unas 2 casillas de 64 por jugada), así que entreno con **pesos de clase** (un cambio vale 10
+veces más) y elijo el umbral con validación. La métrica clave es **jugadas exactas**: el porcentaje de jugadas en que se
+marcan exactamente las casillas que cambiaron, ni una más ni una menos.
+""")
+
+py(r"""
+RECURRENTES = {"SimpleRNN": keras.layers.SimpleRNN, "LSTM": keras.layers.LSTM, "GRU": keras.layers.GRU}
+gap = next(c for c in cnn.layers if isinstance(c, keras.layers.GlobalAveragePooling2D))
+extractor = keras.Model(cnn.inputs[0], gap.output)   # lo que "ve" la CNN: 64 números por casilla
+vistas = {t: (extractor.predict(X, verbose=0).reshape(-1, 64, 64), cnn.predict(X, verbose=0).reshape(-1, 64) >= 0.5,
+              y.reshape(-1, 64)) for t, (X, y, _) in partidas.items()}
+
+def secuencias(k):
+    # Por división (entrenamiento, validación, prueba): secuencias (jugadas, 64 casillas, k, 64), cambios reales y de la CNN
+    partes_k = []
+    for F, P, ocup in vistas.values():
+        n = len(F)
+        idx = np.clip(np.arange(n)[:, None] + np.arange(-k + 1, 1)[None], 0, None)   # posiciones i-k+1 .. i
+        S = F[idx].transpose(0, 2, 1, 3)
+        cambio = np.vstack([np.zeros((1, 64)), ocup[1:] != ocup[:-1]])
+        cambio_cnn = np.vstack([np.zeros((1, 64)), P[1:] != P[:-1]])
+        tr, va = int(.5 * n), int(.6 * n)   # misma división que antes; la posición 0 no tiene anterior
+        partes_k.append([(S[c], cambio[c], cambio_cnn[c]) for c in (slice(1, tr), slice(tr, va), slice(va, n))])
+    return [tuple(np.concatenate([p[j][i] for p in partes_k]) for i in range(3)) for j in range(3)]
+
+def medir(pred, real):
+    pred, real = pred.astype(bool), real.astype(bool)
+    vp = (pred & real).sum()
+    return {"precisión": round(vp / max(pred.sum(), 1), 3), "recall": round(vp / real.sum(), 3),
+            "jugadas exactas": round((pred == real).all(1).mean(), 3)}
+
+_, _, (_, real_te, cnn_te) = secuencias(1)
+resultados = [{"modelo": "CNN sola (comparar decisiones)", "parámetros nuevos": 0, **medir(cnn_te, real_te)}]
+for nombre, capa in {"sin memoria (2 posiciones)": None, **RECURRENTES}.items():
+    keras.utils.set_random_seed(0)
+    k = 2 if capa is None else 4
+    (Str, Ytr, _), (Sva, Yva, _), (Ste, Yte, _) = secuencias(k)
+    plano = lambda S: S.reshape(-1, k, S.shape[-1])
+    oculta = [keras.layers.Flatten(), keras.layers.Dense(16, activation="tanh")] if capa is None else [capa(16)]
+    m = keras.Sequential([keras.Input((k, Str.shape[-1]))] + oculta + [keras.layers.Dense(1, activation="sigmoid")])
+    m.compile("adam", "binary_crossentropy")
+    m.fit(plano(Str), Ytr.ravel(), validation_data=(plano(Sva), Yva.ravel()), epochs=60, batch_size=64, verbose=0,
+          class_weight={0: 1, 1: 10}, callbacks=[keras.callbacks.EarlyStopping(patience=6, restore_best_weights=True)])
+    pv = m.predict(plano(Sva), verbose=0).reshape(Yva.shape)
+    umbral = max(np.arange(.1, .96, .05), key=lambda u: ((pv >= u) == Yva).all(1).mean() + 1e-3 * ((pv >= u) == Yva).mean())
+    p = m.predict(plano(Ste), verbose=0).reshape(Yte.shape)
+    resultados.append({"modelo": f"{nombre}" + ("" if capa is None else " (4 posiciones)"),
+                       "parámetros nuevos": m.count_params(), **medir(p >= umbral, Yte)})
+
+tabla = pd.DataFrame(resultados)
+print(f"{len(real_te)} jugadas de prueba, {real_te.sum(1).mean():.1f} casillas cambiadas por jugada en promedio")
+plt.figure(figsize=(7, 2.6)); plt.barh(tabla.modelo, tabla["jugadas exactas"], color="#4C78A8")
+plt.xlabel("jugadas exactas (prueba)"); plt.xlim(0, 1); plt.gca().invert_yaxis(); plt.tight_layout(); plt.show()
+tabla
+""")
+
+md(r"""
+## 8. Conclusiones
 
 - **La CNN supera a la neurona con los mismos datos y la misma división:** 0,959 de exactitud frente a 0,847, con F1 0,947
   y AUC 0,985. Los errores bajan de 1 de cada 7 casillas a 1 de cada 24.
@@ -272,10 +363,18 @@ caso difícil que tenía la neurona, pero ahora ocurre mucho menos.
 - **Entrenar una CNN es menos estable.** Con `BatchNormalization` y pocos lotes por época, la pérdida de validación salta
   de una época a otra. Usé un *momentum* de 0,9 para que los promedios de BatchNorm se adapten rápido, y parada
   temprana para quedarme con los mejores pesos.
+- **Mirar la secuencia sirve, pero por comparar, no por recordar mucho.** Comparando solo las decisiones de la CNN, se
+  detectan exactas pocas jugadas, y la cifra es inestable: entre el 10 % y el 28 % según el entrenamiento. La CNN no
+  sale idéntica en cada corrida (en la CPU el orden de las operaciones varía) y basta que una sola de las 64 casillas
+  cambie de decisión para arruinar la jugada. Las redes que aprenden a comparar la posición actual con las anteriores
+  llegan a cerca del 50 % en todas las corridas. Pero la red **sin memoria** que ve solo 2 posiciones rinde lo mismo que SimpleRNN, LSTM y GRU
+  con 4. Este problema no tiene dependencias largas: lo que cambió se ve entre una jugada y la siguiente. Las puertas de
+  LSTM y GRU sirven cuando la información está muchos pasos atrás, y aquí no lo está.
 - **Límites.** Son solo 2 partidas y 99 posiciones, y el tablero profesional (0,930) queda por debajo del escolar (0,980).
+  La prueba de secuencias tiene 40 jugadas, así que una diferencia de 1 o 2 jugadas (2,5 a 5 puntos) no es significativa.
 
-**Siguiente paso:** reconocer **qué pieza** hay en cada casilla con *transfer learning*, usando una ventana que incluya
-la silueta completa, y usar una **LSTM/GRU** sobre la secuencia de jugadas para corregir errores aislados.
+**Siguiente paso:** más partidas, para reconocer **qué pieza** hay en cada casilla con *transfer learning* y una ventana
+que incluya la silueta completa.
 """)
 
 
