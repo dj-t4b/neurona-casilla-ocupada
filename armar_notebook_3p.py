@@ -303,7 +303,7 @@ py(r"""
 RECURRENTES = {"SimpleRNN": keras.layers.SimpleRNN, "LSTM": keras.layers.LSTM, "GRU": keras.layers.GRU}
 gap = next(c for c in cnn.layers if isinstance(c, keras.layers.GlobalAveragePooling2D))
 extractor = keras.Model(cnn.inputs[0], gap.output)   # lo que "ve" la CNN: 64 números por casilla
-vistas = {t: (extractor.predict(X, verbose=0).reshape(-1, 64, 64), cnn.predict(X, verbose=0).reshape(-1, 64) >= 0.5,
+vistas = {t: (extractor.predict(X, verbose=0).reshape(-1, 64, 64), cnn.predict(X, verbose=0).reshape(-1, 64),
               y.reshape(-1, 64)) for t, (X, y, _) in partidas.items()}
 
 def secuencias(k):
@@ -314,7 +314,7 @@ def secuencias(k):
         idx = np.clip(np.arange(n)[:, None] + np.arange(-k + 1, 1)[None], 0, None)   # posiciones i-k+1 .. i
         S = F[idx].transpose(0, 2, 1, 3)
         cambio = np.vstack([np.zeros((1, 64)), ocup[1:] != ocup[:-1]])
-        cambio_cnn = np.vstack([np.zeros((1, 64)), P[1:] != P[:-1]])
+        cambio_cnn = np.vstack([np.zeros((1, 64)), (P[1:] >= .5) != (P[:-1] >= .5)])
         tr, va = int(.5 * n), int(.6 * n)   # misma división que antes; la posición 0 no tiene anterior
         partes_k.append([(S[c], cambio[c], cambio_cnn[c]) for c in (slice(1, tr), slice(tr, va), slice(va, n))])
     return [tuple(np.concatenate([p[j][i] for p in partes_k]) for i in range(3)) for j in range(3)]
@@ -327,6 +327,7 @@ def medir(pred, real):
 
 _, _, (_, real_te, cnn_te) = secuencias(1)
 resultados = [{"modelo": "CNN sola (comparar decisiones)", "parámetros nuevos": 0, **medir(cnn_te, real_te)}]
+probs = {}   # probabilidad de cambio de cada casilla en las jugadas de prueba, por modelo
 for nombre, capa in {"sin memoria (2 posiciones)": None, **RECURRENTES}.items():
     keras.utils.set_random_seed(0)
     k = 2 if capa is None else 4
@@ -340,6 +341,7 @@ for nombre, capa in {"sin memoria (2 posiciones)": None, **RECURRENTES}.items():
     pv = m.predict(plano(Sva), verbose=0).reshape(Yva.shape)
     umbral = max(np.arange(.1, .96, .05), key=lambda u: ((pv >= u) == Yva).all(1).mean() + 1e-3 * ((pv >= u) == Yva).mean())
     p = m.predict(plano(Ste), verbose=0).reshape(Yte.shape)
+    probs[nombre] = p
     resultados.append({"modelo": f"{nombre}" + ("" if capa is None else " (4 posiciones)"),
                        "parámetros nuevos": m.count_params(), **medir(p >= umbral, Yte)})
 
@@ -347,6 +349,70 @@ tabla = pd.DataFrame(resultados)
 print(f"{len(real_te)} jugadas de prueba, {real_te.sum(1).mean():.1f} casillas cambiadas por jugada en promedio")
 plt.figure(figsize=(7, 2.6)); plt.barh(tabla.modelo, tabla["jugadas exactas"], color="#4C78A8")
 plt.xlabel("jugadas exactas (prueba)"); plt.xlim(0, 1); plt.gca().invert_yaxis(); plt.tight_layout(); plt.show()
+tabla
+""")
+
+md(r"""
+### Elegir entre las jugadas legales
+
+Hasta aquí cada casilla se decide por separado, y basta un error en una de las 64 para fallar la jugada. Pero en una
+partida **solo pueden ocurrir jugadas legales**, y desde la posición anterior hay unas 30. Con la biblioteca
+`python-chess` genero todas las jugadas legales y, para cada una, qué casillas cambiarían de ocupación. Elijo la jugada
+**más probable** según las probabilidades de cambio de la red:
+
+**puntaje(jugada) = Σ log p(casilla)** sobre las casillas que la jugada cambia **+ Σ log (1 − p(casilla))** sobre las que no.
+
+Así un error en una casilla donde ninguna jugada legal produce un cambio no importa. Es lo que hace la app de mi
+proyecto de grado al comparar candidatos. Para la CNN sola, la probabilidad de cambio sale de sus probabilidades de
+ocupación en las dos posiciones: p·(1 − q) + (1 − p)·q.
+
+Solo se evalúan las jugadas cuya posición anterior es conocida con certeza (se excluyen las que tuvieron correcciones
+manuales; en la partida del tablero profesional son 8 jugadas). Esta columna se mide sobre las jugadas evaluables y
+"jugadas exactas" sobre todas. Con solo la ocupación, dos capturas de la misma pieza a casillas distintas pueden verse iguales; en ese caso
+cuenta como acierto, porque la ocupación no puede distinguirlas.
+""")
+
+py(r"""
+try:
+    import chess
+except ImportError:   # en Colab no viene instalada
+    import sys; subprocess.run([sys.executable, "-m", "pip", "install", "-q", "chess"], check=True); import chess
+
+def ocupacion_tablero(tablero):   # mismo orden que las casillas: fila 0 = rank 8, columna 0 = columna a
+    return np.array([tablero.piece_at(chess.square(c, 7 - f)) is not None for f in range(8) for c in range(8)])
+
+CARPETAS = {"profesional": "partidas/grande_1/dataset", "escolar": "partidas/escolar_1/dataset"}
+candidatas, p_cnn = [], []   # por jugada de prueba: (cambios de cada jugada legal, cambio real), o None si no se evalúa
+for t, carpeta in CARPETAS.items():
+    pos, Pp, ocup = posiciones(carpeta), vistas[t][1], vistas[t][2] > 0
+    for i in range(int(.6 * len(pos)), len(pos)):
+        previa = chess.Board(pos[i - 1][1])
+        cambios = []
+        for jugada in previa.legal_moves:
+            previa.push(jugada); cambios.append(ocupacion_tablero(previa) != ocup[i - 1]); previa.pop()
+        cambios, real = np.array(cambios), ocup[i] != ocup[i - 1]
+        evaluable = (cambios == real).all(1).any() and not pos[i][3] and not pos[i - 1][3]
+        candidatas.append((cambios, real) if evaluable else None)
+        p_cnn.append(Pp[i] * (1 - Pp[i - 1]) + (1 - Pp[i]) * Pp[i - 1])
+assert len(candidatas) == len(real_te)
+
+def jugada_legal(p):   # proporción de jugadas evaluables en que la jugada legal más probable es la correcta
+    aciertos = []
+    for (cambios, real), pj in ((c, pj) for c, pj in zip(candidatas, p) if c is not None):
+        lp = np.log(np.clip(pj, 1e-6, 1 - 1e-6)); lq = np.log(np.clip(1 - pj, 1e-6, 1 - 1e-6))
+        mejor = cambios[np.argmax((cambios * lp + ~cambios * lq).sum(1))]
+        aciertos.append((mejor == real).all())
+    return round(np.mean(aciertos), 3)
+
+evaluables = sum(c is not None for c in candidatas)
+print(f"{evaluables} de {len(candidatas)} jugadas de prueba evaluables; "
+      f"{np.mean([len(c[0]) for c in candidatas if c is not None]):.0f} jugadas legales en promedio por posición")
+tabla["jugada legal más probable"] = [jugada_legal(p_cnn)] + [jugada_legal(probs[n]) for n in probs]
+plt.figure(figsize=(7, 2.8)); yy = np.arange(len(tabla))
+plt.barh(yy - .2, tabla["jugadas exactas"], .4, label="casilla por casilla", color="#9EB9D4")
+plt.barh(yy + .2, tabla["jugada legal más probable"], .4, label="jugada legal más probable", color="#4C78A8")
+plt.yticks(yy, tabla.modelo); plt.xlim(0, 1); plt.xlabel("jugadas correctas (prueba)"); plt.legend(loc="lower right")
+plt.gca().invert_yaxis(); plt.tight_layout(); plt.show()
 tabla
 """)
 
@@ -370,6 +436,10 @@ md(r"""
   llegan a cerca del 50 % en todas las corridas. Pero la red **sin memoria** que ve solo 2 posiciones rinde lo mismo que SimpleRNN, LSTM y GRU
   con 4. Este problema no tiene dependencias largas: lo que cambió se ve entre una jugada y la siguiente. Las puertas de
   LSTM y GRU sirven cuando la información está muchos pasos atrás, y aquí no lo está.
+- **La regla del juego vale más que la memoria.** Si en lugar de decidir casilla por casilla elijo la **jugada legal más
+  probable**, más del 80 % de las jugadas sale correcta con cualquiera de los modelos, incluida la CNN sola. Un error en
+  una casilla donde ninguna jugada legal produce un cambio deja de importar. Es la misma idea que usa la app de mi
+  proyecto de grado, y es probablemente lo que hace tan precisas a las apps comerciales.
 - **Límites.** Son solo 2 partidas y 99 posiciones, y el tablero profesional (0,930) queda por debajo del escolar (0,980).
   La prueba de secuencias tiene 40 jugadas, así que una diferencia de 1 o 2 jugadas (2,5 a 5 puntos) no es significativa.
 
