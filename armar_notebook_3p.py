@@ -28,7 +28,7 @@ sola qué mirar.
 **Datos.** Son las 2 partidas registradas con la app de mi proyecto de grado, una en un tablero profesional y otra en uno
 escolar. Por cada jugada, la app guarda el tablero enderezado (480×480 píxeles, en gris) y la posición en notación FEN,
 de donde sale la etiqueta de las 64 casillas. Uso la misma división que en el 2do parcial, para que la comparación sea
-justa.
+justa. En la sección 8 se suman 4 partidas más, registradas después.
 
 > En Colab conviene activar la GPU: *Entorno de ejecución → Cambiar tipo de entorno de ejecución → GPU*. Sin GPU también
 > funciona, pero el entrenamiento tarda unos minutos más.
@@ -417,7 +417,133 @@ tabla
 """)
 
 md(r"""
-## 8. Conclusiones
+## 8. Seis partidas y una señal nueva
+
+Después se registraron **4 partidas más** (2 en cada tablero), con la app guardando además una foto a color con 2
+casillas de margen. Con ellas se prueba lo que pasa con la red entrenada solo con las 2 primeras partidas, y si
+**reentrenar con las 6** la mejora. La división es la misma: en cada partida, el primer 50 % entrenamiento, el 10 %
+siguiente validación y el último 40 % prueba. La red y el entrenamiento son los mismos de la sección 3.
+""")
+
+py(r"""
+NUEVAS = {"grande_2": "profesional", "grande_3": "profesional", "escolar_2": "escolar", "escolar_3": "escolar"}
+TABLERO = {"profesional": "profesional", "escolar": "escolar", **NUEVAS}   # tablero de cada partida
+nuevas = {n: recortes(f"partidas/{n}/dataset") for n in NUEVAS}
+partes6 = {**partes, **{n: dividir(*d) for n, d in nuevas.items()}}
+def juntar6(k, nombres):   # k = 0 entrenamiento, 1 validación, 2 prueba
+    return np.concatenate([partes6[n][k][0] for n in nombres]), np.concatenate([partes6[n][k][1] for n in nombres])
+for n, (X, y, imagen) in nuevas.items():
+    print(f"{n}: {len(set(imagen))} posiciones")
+
+keras.utils.set_random_seed(0)
+cnn6 = crear_cnn()
+cnn6.fit(*juntar6(0, partes6), validation_data=juntar6(1, partes6), epochs=40, batch_size=64, verbose=0,
+         callbacks=[keras.callbacks.EarlyStopping(patience=8, restore_best_weights=True)])
+
+filas = []
+for nombre, m in (("entrenada con 2 partidas", cnn), ("entrenada con 6 partidas", cnn6)):
+    fila = {"red": nombre}
+    for grupo, ns in (("partidas viejas", list(partes)), ("partidas nuevas", list(NUEVAS))):
+        for t in ("profesional", "escolar"):
+            X, y = juntar6(2, [n for n in ns if TABLERO[n] == t])
+            fila[f"{grupo}, {t}"] = round(np.mean((m.predict(X, verbose=0).ravel() >= .5) == y), 3)
+    filas.append(fila)
+pd.DataFrame(filas).set_index("red")   # exactitud por casilla en las posiciones de prueba
+""")
+
+md(r"""
+### El cambio de apariencia
+
+Varios errores al elegir la jugada eran **piezas que en realidad nunca salieron de su casilla**: la red de ocupación
+dudaba y la jugada que la movía quedaba con buen puntaje. Una casilla de origen que **se ve igual** en la foto anterior y
+en la siguiente casi seguro no cambió. Por eso se agrega una segunda señal: para cada casilla, cuánto cambió la parte
+donde apoya la pieza entre las dos fotos a color (el logaritmo del error cuadrático medio). Una **regresión logística de
+una variable** (una neurona con sigmoide), entrenada con las jugadas de entrenamiento, convierte ese número en
+probabilidad de cambio. Esta señal también detecta las capturas, que cambian la apariencia sin cambiar la ocupación.
+
+El puntaje de cada jugada legal suma las dos señales:
+
+**puntaje = Σ log p_ocupación + Σ log (1 − p_ocupación) + Σ log p_apariencia + Σ log (1 − p_apariencia)**
+
+Se evalúa en el último 40 % de las 4 partidas nuevas, con las probabilidades de la red de 6 partidas.
+""")
+
+py(r"""
+import collections
+PX = 40   # la foto a color se reduce a 480×480 con 2 casillas de margen: 12 casillas de 40 píxeles
+
+def base(g, f, c):   # mitad de la casilla del lado de la cámara: donde apoya la pieza
+    return g[(2 + f) * PX + 4:(3 + f) * PX - 4, (2 + c) * PX + 20:(3 + c) * PX - 2]
+def contenido(b):    # qué hay en cada casilla, mismo orden que antes
+    return np.array([str(b.piece_at(chess.square(c, 7 - f))) for f in range(8) for c in range(8)])
+def cambio_apariencia(g0, g1):
+    return np.array([np.log(np.mean((base(g1, f, c) - base(g0, f, c)) ** 2) + 1e-6) for f in range(8) for c in range(8)])
+def foto_color(ruta):
+    g = np.asarray(Image.open(str(ruta).replace(".png", "_color.jpg")).resize((480, 480), Image.BILINEAR), dtype=np.float32)
+    return (g - g.mean((0, 1))) / g.std((0, 1))   # normalizada por foto, contra cambios de luz
+def corregidas(carpeta):   # imágenes con más de una línea en el registro: posiciones corregidas desde la web
+    lineas = [l for txt in Path(carpeta).glob("p*.txt") for l in txt.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return {k for k, v in collections.Counter(l.split("\t")[0] for l in lineas).items() if v > 1}
+
+datos6 = {n: (posiciones(f"partidas/{n}/dataset"), cnn6.predict(nuevas[n][0], verbose=0).reshape(-1, 64)) for n in NUEVAS}
+fotos = {n: [foto_color(r) for r, *_ in pos] for n, (pos, _) in datos6.items()}
+
+# Regresión logística de una variable, con las jugadas de entrenamiento (primer 50 %)
+xs, ys = [], []
+for n, (pos, _) in datos6.items():
+    for i in range(1, int(.5 * len(pos))):
+        if not pos[i][3] and not pos[i - 1][3]:
+            xs.append(cambio_apariencia(fotos[n][i - 1], fotos[n][i]))
+            ys.append(contenido(chess.Board(pos[i][1])) != contenido(chess.Board(pos[i - 1][1])))
+xs, ys = np.concatenate(xs), np.concatenate(ys).astype(float)
+z = (xs - xs.mean()) / xs.std(); w, b = 0.0, 0.0
+for _ in range(20000):
+    p = 1 / (1 + np.exp(-(w * z + b)))
+    w -= 0.5 * np.mean((p - ys) * z); b -= 0.5 * np.mean(p - ys)
+w, b = w / xs.std(), b - w * xs.mean() / xs.std()   # de vuelta a la escala original
+print(f"apariencia: peso {w:.2f}, bias {b:.2f} ({len(ys)} casillas de entrenamiento)")
+
+log_p = lambda cambia, p: (cambia * np.log(np.clip(p, 1e-6, 1)) + ~cambia * np.log(np.clip(1 - p, 1e-6, 1))).sum()
+aciertos = {"ocupación": [], "ocupación + apariencia": []}; limpia = []
+for n, (pos, P) in datos6.items():
+    malas = corregidas(f"partidas/{n}/dataset")
+    for i in range(int(.6 * len(pos)), len(pos)):
+        if pos[i][3] or pos[i - 1][3]:
+            continue
+        previa, real = chess.Board(pos[i - 1][1]), chess.Board(pos[i][1]).board_fen()
+        pc = P[i] * (1 - P[i - 1]) + (1 - P[i]) * P[i - 1]
+        pa = 1 / (1 + np.exp(-(w * cambio_apariencia(fotos[n][i - 1], fotos[n][i]) + b)))
+        antes = contenido(previa); puntos = []
+        for j in previa.legal_moves:
+            previa.push(j); despues = contenido(previa); ok = previa.board_fen() == real; previa.pop()
+            so = log_p((despues != "None") != (antes != "None"), pc)
+            puntos.append((so, so + log_p(despues != antes, pa), ok))
+        if not any(ok for *_, ok in puntos):
+            continue   # el cambio registrado no es una jugada legal: no se evalúa
+        aciertos["ocupación"].append(max(puntos, key=lambda t: t[0])[2])
+        aciertos["ocupación + apariencia"].append(max(puntos, key=lambda t: t[1])[2])
+        limpia.append(pos[i][0].name not in malas and pos[i - 1][0].name not in malas)
+
+limpia = np.array(limpia)
+pd.DataFrame([{"señales": k, "jugadas": len(v), "jugada correcta": round(np.mean(v), 3),
+               "sin posiciones corregidas en la web": f"{np.array(v)[limpia].sum()} de {limpia.sum()}"}
+              for k, v in aciertos.items()])
+""")
+
+md(r"""
+**Lectura.** Reentrenar con las 6 partidas es lo que más mejora: en las partidas nuevas, la red de 2 partidas falla
+mucho más que en las viejas, porque nunca vio esas fotos (otra luz, otra posición del celular). El cambio de apariencia
+corrige varios de los errores de piezas que no se movieron.
+
+Los errores que quedan caen en **posiciones corregidas desde la web**: al corregir una jugada mal registrada, la web
+guarda el FEN correcto, pero la foto de esa posición es de otro momento y casi igual a la anterior. Sin esas posiciones
+se aciertan todas las jugadas, así que esos errores son de los datos, no de la red. Entrenar la red **sin** esas
+posiciones (`experimentos/proto_ocup7.py`) da peor exactitud: son cerca del 20 % de los datos y en cada una solo 2 a 4 de
+las 64 casillas están mal, así que conviene más tenerlas que descartarlas.
+""")
+
+md(r"""
+## 9. Conclusiones
 
 - **La CNN supera a la neurona con los mismos datos y la misma división:** 0,959 de exactitud frente a 0,847, con F1 0,947
   y AUC 0,985. Los errores bajan de 1 de cada 7 casillas a 1 de cada 24.
@@ -440,11 +566,15 @@ md(r"""
   probable**, más del 80 % de las jugadas sale correcta con cualquiera de los modelos, incluida la CNN sola. Un error en
   una casilla donde ninguna jugada legal produce un cambio deja de importar. Es la misma idea que usa la app de mi
   proyecto de grado, y es probablemente lo que hace tan precisas a las apps comerciales.
-- **Límites.** Son solo 2 partidas y 99 posiciones, y el tablero profesional (0,930) queda por debajo del escolar (0,980).
-  La prueba de secuencias tiene 40 jugadas, así que una diferencia de 1 o 2 jugadas (2,5 a 5 puntos) no es significativa.
+- **Más partidas y el cambio de apariencia.** La red entrenada con 2 partidas baja mucho en fotos nuevas; reentrenada con
+  6 vuelve a acertar cerca del 97 % de las casillas. Sumar cuánto cambió la apariencia de cada casilla corrige parte de
+  los errores de piezas que no se movieron, y la jugada correcta pasa de cerca del 86 % a cerca del 91 %. Lo que queda
+  viene de fotos guardadas en otro momento al corregir desde la web.
+- **Límites.** Las pruebas tienen entre 40 y 68 jugadas, así que una diferencia de 2 o 3 jugadas no es significativa.
+  Las cifras cambian un poco entre corridas, porque la CNN no sale idéntica en cada entrenamiento.
 
-**Siguiente paso:** más partidas, para reconocer **qué pieza** hay en cada casilla con *transfer learning* y una ventana
-que incluya la silueta completa.
+**Siguiente paso:** que la web guarde la foto correcta al corregir una posición, que pregunte cuando dos jugadas tienen
+puntajes parecidos, y probar una red siamesa que compare directamente la casilla antes y después.
 """)
 
 

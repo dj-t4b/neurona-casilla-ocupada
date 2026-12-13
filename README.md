@@ -26,7 +26,7 @@ En Colab: *Entorno de ejecución → Ejecutar todas*. La primera celda descarga 
 | `proto_jugada4.py ocup6.npz` | Separar las posiciones corregidas en la web | Sin ellas, 46 de 46 jugadas correctas |
 | `proto_color.py`, `proto_calib2.py` | Tipo de pieza con fotos a color y calibración durante la partida | Cerca de 0,95 en general, 0,30 en la pieza recién movida |
 
-`proto_ocup6.py` (o `proto_ocup7.py`) debe correrse primero, porque los `proto_jugada*` leen el archivo `.npz` que genera. Requiere `tensorflow`, `keras`, `python-chess`, `numpy` y `Pillow`. `Informe_Examen_Final_RN.pdf` y `Presentacion_Examen_Final_RN.pptx` resumen los resultados; `figuras_3p/` tiene sus figuras. El notebook `cnn_casilla_ocupada.ipynb` sigue siendo la versión con 2 partidas.
+`proto_ocup6.py` (o `proto_ocup7.py`) debe correrse primero, porque los `proto_jugada*` leen el archivo `.npz` que genera. Requiere `tensorflow`, `keras`, `python-chess`, `numpy` y `Pillow`. `Informe_Examen_Final_RN.pdf` y `Presentacion_Examen_Final_RN.pptx` resumen los resultados; `figuras_3p/` tiene sus figuras. La sección 8 de `cnn_casilla_ocupada.ipynb` repite el reentrenamiento con 6 partidas y la señal de apariencia.
 
 ## Contenido
 - `neurona_casilla_ocupada.ipynb`: el notebook completo, ya ejecutado, con las salidas guardadas.
