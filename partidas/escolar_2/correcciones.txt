@@ -1,0 +1,2 @@
+# 12... Rc8 quedó registrada pero la jugada real fue 12... Rd8 (se ve en p19_024.png: c8 vacía, torre en d8); desde p19_025 la web ya tiene la torre en d8
+mover p19_024.png p19_024.png c8 d8
